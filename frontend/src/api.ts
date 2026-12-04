@@ -5,6 +5,7 @@
 // scaffold; regenerate the schema types with `npm run gen:api` once the backend
 // is running after the recipe API shape settles.
 
+import type { Job } from "./jobs";
 import type { paths } from "./api-types";
 
 const API_BASE = import.meta.env.VITE_API_BASE ?? "http://localhost:8000";
@@ -23,7 +24,7 @@ type CreateBundleBody =
 
 // "Download all as ZIP" state (routers/bundles.py).
 export type Bundle = {
-  status: "pending" | "processing" | "done" | "failed";
+  status: Job["status"];
   progress: number | null;
   download_url: string | null;
 };

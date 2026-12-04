@@ -259,3 +259,16 @@ and `jobs.batch_name`; no EC2 worker or Terraform change is required.
 A recipe run is submitted through `POST /task-batches` and appears once in the
 sidebar. Open it to view all outputs and live completion counts. Refreshing the
 page preserves the selected batch via its URL fragment.
+
+### Worker retry tracking
+
+For an existing database, stop the old workers and apply
+`backend/db/migrations/001_job_retries.sql` in Supabase before starting the
+updated workers. New databases can use `backend/db/schema.sql` directly.
+The worker reads the queue's redrive policy on startup. Restart workers after
+changing that policy. Temporary processing failures wait 15 seconds before the
+first retry, doubling up to five minutes. The retry time is an estimate.
+Known invalid inputs end immediately. An exhausted transient failure stays
+on SQS for normal dead-letter handling. If the last delivery ends in a process
+crash or a database outage before its status is saved, inspect the dead-letter
+queue and reconcile the job row before replaying it.

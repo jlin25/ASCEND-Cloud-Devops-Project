@@ -44,7 +44,7 @@ export default function BatchDetail({ group }: { group: JobGroup }) {
   const failed = group.jobs.filter((job) => job.status === "failed").length;
   const active = group.jobs.length - done - failed;
   const status = groupStatus(group.jobs);
-  const label = status === "done" ? "Completed" : active === 0 ? "Finished with errors" : status === "pending" ? "Queued" : "Processing";
+  const label = status === "done" ? "Completed" : active === 0 ? "Finished with errors" : status === "retrying" ? "Retrying" : status === "pending" ? "Queued" : "Processing";
   const fileCount = new Set(group.jobs.map((job) => job.input_key)).size;
   const jobs = [...group.jobs].sort((a, b) => a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id));
 

@@ -16,6 +16,12 @@ class JobQueue:
             MessageBody=json.dumps(body),
         )
 
+    def max_deliveries(self) -> int:
+        attributes = self.sqs.get_queue_attributes(
+            QueueUrl=self.queue_url, AttributeNames=["RedrivePolicy"]
+        )["Attributes"]
+        return int(json.loads(attributes["RedrivePolicy"])["maxReceiveCount"])
+
     def receive(self, max_messages: int = 10) -> list[dict]:
         """Consumer: long-poll for up to `max_messages` messages, waiting up to 20s."""
         resp = self.sqs.receive_message(

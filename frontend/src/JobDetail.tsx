@@ -125,7 +125,11 @@ export default function JobDetail({ job, onDelete }: Props) {
       </div>
 
       {active && <ProgressBar job={job} />}
-      {job.status === "failed" && <p className="error">This job failed. Try submitting the file again.</p>}
+      {job.status === "retrying" && (
+        <p role="status">Attempt {job.attempt_count} was interrupted. Another attempt is expected
+          {job.retry_at ? ` after ${new Date(job.retry_at).toLocaleTimeString()}` : " shortly"}.</p>
+      )}
+      {job.status === "failed" && <p className="error">{job.error_message ?? "This job failed."}</p>}
 
       <div className="detail-actions">
         {/* A plain link (not window.open after a fetch) so popup blockers leave it alone. */}

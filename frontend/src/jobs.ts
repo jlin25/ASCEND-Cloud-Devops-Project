@@ -5,10 +5,13 @@ export type Job = {
   job_type: string;
   input_key: string;
   output_key: string | null;
-  status: "pending" | "processing" | "done" | "failed";
+  status: "pending" | "processing" | "retrying" | "done" | "failed";
   // Percent complete (0–99 while processing, 100 once done). Only video and
   // audio jobs report real values; the worker leaves the rest at 0 until done.
   progress: number | null;
+  attempt_count?: number;
+  retry_at?: string | null;
+  error_message?: string | null;
   created_at: string;
   batch_id?: string | null;
   batch_name?: string | null;
@@ -34,6 +37,7 @@ export function groupJobs(jobs: Job[]): JobGroup[] {
 export function groupStatus(jobs: Job[]): Job["status"] {
   if (jobs.every((job) => job.status === "done")) return "done";
   if (jobs.some((job) => job.status === "processing")) return "processing";
+  if (jobs.some((job) => job.status === "retrying")) return "retrying";
   if (jobs.some((job) => job.status === "pending")) {
     return jobs.some((job) => job.status !== "pending") ? "processing" : "pending";
   }

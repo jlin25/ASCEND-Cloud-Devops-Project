@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { api, ApiError, type Bundle } from "./api";
 import { basename, type Job, type Skipped } from "./jobs";
 
@@ -26,39 +26,47 @@ const STATUSES = [
   ["done", "done"],
   ["processing", "processing"],
   ["pending", "waiting"],
+  ["retrying", "retrying"],
   ["failed", "failed"],
 ] as const;
 
 export default function RunSummary({ run, jobs, onSelect, onBundleChange, onClose, onError }: Props) {
   const { bundleId } = run;
   const runJobs = run.taskIds.map((id) => jobs.find((j) => j.id === id)).filter((j): j is Job => !!j);
-  const inFlight = runJobs.some((j) => j.status === "pending" || j.status === "processing");
+  const inFlight = runJobs.some((j) => j.status === "pending" || j.status === "processing" || j.status === "retrying");
   const doneIds = runJobs.filter((j) => j.status === "done").map((j) => j.id);
 
   const [bundle, setBundle] = useState<Bundle | null>(null);
   const [requesting, setRequesting] = useState(false);
-  const zipping = !!bundleId && (!bundle || bundle.status === "pending" || bundle.status === "processing");
+  const zipping = !!bundleId && (!bundle || bundle.status === "pending" || bundle.status === "processing" || bundle.status === "retrying");
 
-  const loadBundle = useCallback(async () => {
+  useEffect(() => {
     if (!bundleId) return;
-    try {
-      setBundle(await api.getBundle(bundleId));
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 404) {
-        setBundle(null);
-        onBundleChange(undefined);
-      } else onError(err, "Couldn't check the ZIP");
-    }
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout>;
+    const poll = async () => {
+      try {
+        const latest = await api.getBundle(bundleId);
+        if (cancelled) return;
+        setBundle(latest);
+        if (latest.status === "done" || latest.status === "failed") return;
+      } catch (err) {
+        if (cancelled) return;
+        if (err instanceof ApiError && err.status === 404) {
+          setBundle(null);
+          onBundleChange(undefined);
+          return;
+        }
+        onError(err, "Couldn't check the ZIP");
+      }
+      timer = setTimeout(poll, 2000);
+    };
+    void poll();
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
   }, [bundleId, onBundleChange, onError]);
-
-  useEffect(() => {
-    loadBundle();
-  }, [loadBundle]);
-  useEffect(() => {
-    if (!zipping) return;
-    const id = setInterval(loadBundle, 2000);
-    return () => clearInterval(id);
-  }, [zipping, loadBundle]);
 
   async function makeZip() {
     setRequesting(true);
@@ -134,7 +142,7 @@ export default function RunSummary({ run, jobs, onSelect, onBundleChange, onClos
             >
               <div className="progress-fill" style={pct !== null ? { width: `${pct}%` } : undefined} />
             </div>
-            <p className="muted progress-label">{pct !== null ? `Preparing ZIP · ${pct}%` : "Preparing ZIP…"}</p>
+            <p className="muted progress-label">{pct !== null ? `Preparing ZIP · ${pct}%` : bundle?.status === "retrying" ? "Waiting to retry ZIP…" : "Preparing ZIP…"}</p>
           </div>
         ) : bundle?.status === "done" && bundle.download_url ? (
           // A plain link (not window.open after a fetch) so popup blockers leave it alone.

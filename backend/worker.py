@@ -8,6 +8,8 @@ import threading
 import time
 import zipfile
 from contextvars import ContextVar
+from datetime import datetime, timedelta, timezone
+from pydantic import ValidationError
 from botocore.exceptions import ClientError
 from job_queue import JobQueue
 from db.client import database
@@ -117,7 +119,8 @@ PROGRESS_MIN_INTERVAL_SECONDS = 1.0
 class Progress:
     """Writes the current job's percent complete to its DB row, throttled."""
 
-    def __init__(self, job_id: str):
+    def __init__(self, job_id: str, attempt: int = 1):
+        self.attempt = attempt
         self.job_id = job_id
         self._last_pct = 0
         self._last_write: float | None = None
@@ -133,7 +136,9 @@ class Progress:
             return
         self._last_write = now
         try:
-            database.table("jobs").update({"progress": pct}).eq("id", self.job_id).execute()
+            database.table("jobs").update({"progress": pct}).eq("id", self.job_id).eq(
+                "attempt_count", self.attempt
+            ).eq("status", "processing").execute()
         except Exception as e:
             # The bar is cosmetic; never fail a job over it.
             print(f"failed to update progress for job {self.job_id}: {e}")
@@ -470,36 +475,83 @@ def handle(job: WorkerJob, user_id: str) -> str:
             assert_never(job)
 
 
+def permanent_error(error: Exception, job_type: str) -> str | None:
+    if isinstance(error, (ValidationError, NotImplementedError)):
+        return "This job type or its settings are unsupported."
+    if isinstance(error, subprocess.CalledProcessError):
+        detail = error.stderr or b""
+        if job_type == "extract_audio" and b"matches no streams" in detail:
+            return "The file has no audio track to extract."
+        if b"Invalid data found when processing input" in detail:
+            return "The uploaded file could not be read."
+    return None
+
+
+def process_message(msg: dict, max_attempts: int) -> None:
+    body = json.loads(msg["Body"])
+    job_id, user_id = body["job_id"], body["user_id"]
+    receipt = msg["ReceiptHandle"]
+    attempt = int(msg["Attributes"]["ApproximateReceiveCount"])
+    claim = database.table("jobs").update({
+        "status": "processing", "progress": 0, "attempt_count": attempt,
+        "retry_count": attempt - 1, "retry_at": None, "error_message": None,
+    }).eq("id", job_id).eq("user_id", user_id).lt("attempt_count", attempt).or_(
+        "status.in.(pending,retrying,processing),and(status.eq.failed,attempt_count.eq.0)"
+    ).execute()
+    if not claim.data:
+        # Only acknowledge a terminal or deleted job. An older delivery
+        # must never acknowledge work that another worker is still running.
+        rows = database.table("jobs").select("status").eq("id", job_id).eq("user_id", user_id).execute().data
+        if not rows or rows[0]["status"] in {"done", "failed"}:
+            queue.delete(receipt)
+        return
+
+    delay = None
+    with Heartbeat(receipt), Progress(job_id, attempt):
+        try:
+            job = worker_job_adapter.validate_python(body)
+            output = handle(job, user_id)
+        except Exception as error:
+            reason = permanent_error(error, body.get("type", ""))
+            if reason or attempt >= max_attempts:
+                update = {"status": "failed", "error_message": reason or
+                          "Processing failed after the final attempt."}
+            else:
+                delay = min(300, 15 * 2 ** min(attempt - 1, 5))
+                retry_at = datetime.now(timezone.utc) + timedelta(seconds=delay)
+                update = {"status": "retrying", "retry_at": retry_at.isoformat(),
+                          "error_message": "Processing was interrupted."}
+        else:
+            update = {"status": "done", "progress": 100, "output_key": output}
+        saved = database.table("jobs").update(update).eq("id", job_id).eq(
+            "attempt_count", attempt
+        ).eq("status", "processing").execute().data
+
+    if not saved:
+        # The winning attempt has its own unique output key.
+        if update["status"] == "done":
+            s3.delete_object(update["output_key"])
+        return
+    if delay is not None:
+        queue.extend(receipt, delay)
+    elif update["status"] == "failed" and attempt >= max_attempts:
+        # Leave the final delivery to SQS for the configured dead-letter queue.
+        return
+    else:
+        queue.delete(receipt)
+
+
 def run():
+    max_attempts = queue.max_deliveries()
     print("worker started, polling for jobs...")
     while True:
-        # One at a time: messages fetched in a batch would sit unextended (and
-        # time out) while the ones ahead of them are processed.
         for msg in queue.receive(max_messages=1):
-            body = json.loads(msg["Body"])
-            job_id = body["job_id"]
-            user_id = body["user_id"]
             try:
-                # Reset progress too, so a retried job doesn't start half full.
-                database.table("jobs").update(
-                    {"status": "processing", "progress": 0}
-                ).eq("id", job_id).execute()
-                job = worker_job_adapter.validate_python(body)
-                with Heartbeat(msg["ReceiptHandle"]), Progress(job_id):
-                    output_key = handle(job, user_id)
-                database.table("jobs").update(
-                    {
-                        "status": "done",
-                        "progress": 100,
-                        "output_key": output_key,
-                    }
-                ).eq("id", job_id).execute()
-                queue.delete(msg["ReceiptHandle"])
-            except Exception as e:
-                print(f"job {job_id} failed, will be retried: {e}")
-                database.table("jobs").update({"status": "failed"}).eq(
-                    "id", job_id
-                ).execute()
+                process_message(msg, max_attempts)
+            except Exception as error:
+                # A failed status write or acknowledgement is recoverable on
+                # redelivery. Never overwrite a completed job with a failure.
+                print(f"Delivery {msg.get('MessageId')} interrupted: {type(error).__name__}")
 
 
 if __name__ == "__main__":

@@ -118,7 +118,7 @@ export default function Dashboard({ username, onLogout }: { username: string; on
   }, []);
 
   // Poll while anything is still in flight, often enough for progress bars to move smoothly.
-  const active = jobs.some((j) => j.status === "pending" || j.status === "processing");
+  const active = jobs.some((j) => j.status === "pending" || j.status === "processing" || j.status === "retrying");
   useEffect(() => {
     if (!active) return;
     const id = setInterval(refresh, 2000);
